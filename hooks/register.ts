@@ -1,5 +1,5 @@
 import type { Register } from 'claude-code'
-import { type Decision, type State, ABSENT_NOTE, CONTINUES, TTL_MS, UNATTENDED, decide, hasThinkTool, isAbsent, isMalformed, isThinkTool, isWrite, matches, newState, parsePatterns, type Patterns } from './think.ts'
+import { type Decision, type State, ABSENT_NOTE, CONTINUES, TTL_MS, UNATTENDED, decide, hasThinkTool, isThinkTool, isWrite, matches, newState, onThinkError, parsePatterns, type Patterns } from './think.ts'
 
 const read = (text: unknown): Patterns => {
   try {
@@ -130,7 +130,12 @@ export const register: Register = (on, options) => {
     const origin = e.origin?.kind ?? ''
     await load($, s)
     if (CONTINUES.has(origin)) {
-      s.origin = origin
+      // 2026-11-05, KB 40125bc3-529a-815d: do NOT write s.origin here. A continuation does
+      // not reset s.unattended, so setting s.origin let the two diverge and the block log
+      // then named the wrong provenance: one scheduled run logged 18 of 18 warns as
+      // "task-notification" and zero as "scheduled-trigger", reading as if the unattended
+      // path never fired when it fired every time. origin and unattended are now only ever
+      // written together, in reset(), so the log cannot contradict the decision.
       await save($, s)
       return next(e)
     }
@@ -190,13 +195,10 @@ export const register: Register = (on, options) => {
         s.failed.clear()
         s.thinkErrors = 0
         s.degraded = null
-      } else if (r.isError && !isMalformed(r.text ?? '')) {
-        const text = r.text ?? 'error'
-        s.thinkErrors += 1
-        // One strike is enough when the tool is absent (see isAbsent): a second can never
-        // arrive, so waiting for it is waiting forever. Two strikes still apply to a server
-        // that is present and erroring, where a retry might genuinely succeed.
-        if (isAbsent(text) || s.thinkErrors >= 2) s.degraded = text.slice(0, 200)
+      } else if (r.isError) {
+        // Every error counts, a parameter error included (1.6.0, see onThinkError in
+        // think.ts). Absent = conclusive on strike 1; anything else degrades on strike 2.
+        onThinkError(s, r.text ?? 'error')
       }
       await save($, s)
       return r

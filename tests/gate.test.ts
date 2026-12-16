@@ -228,13 +228,17 @@ describe('when the thinking tool itself fails', () => {
     expect(ran).toEqual([ST])
   })
 
-  test('a malformed call is a caller mistake, never unavailable', async ($, on) => {
+  // 0.4.1: malformed-call errors now count toward "unavailable". A thinking tool that rejected
+  // every well-formed call for a whole session left all writes blocked, because these errors
+  // were treated as the caller's mistake and never counted.
+  test('two malformed-call errors also mark it unavailable', async ($, on) => {
     const ran = floor(on, { failing: { [ST]: 'MCP error -32602: invalid params' } })
     await $.tool.call({ tool: ST, ...THINK })
     await $.tool.call({ tool: ST, ...THINK })
     const r = await $.tool.call({ tool: WRITE, title: 'x' })
-    expect(denial(r)).toContain('is a write')
-    expect(ran).toEqual([ST, ST])
+    expect(denial(r)).toBeUndefined()
+    expect((r.context ?? []).join(' ')).toContain('unavailable')
+    expect(ran).toEqual([ST, ST, WRITE])
   })
 })
 

@@ -34,10 +34,12 @@ MUTANTS = [
      "if (r.isError && write) s.failed.add(e.tool)", "if (false) s.failed.add(e.tool)"),
     ("T5", "a thinking step does not clear failures", REGISTER,
      "        s.failed.clear()\n", ""),
-    ("T6", "one thinking-tool error already counts as unavailable", REGISTER,
-     "s.thinkErrors >= 2", "s.thinkErrors >= 1"),
-    ("T7", "a malformed thinking call counts as unavailable", REGISTER,
-     "} else if (r.isError && !isMalformed(r.text ?? '')) {", "} else if (r.isError) {"),
+    # 0.4.1: the threshold moved to think.ts as DEGRADE_AFTER.
+    ("T6", "one thinking-tool error already counts as unavailable", THINK,
+     "export const DEGRADE_AFTER = 2", "export const DEGRADE_AFTER = 1"),
+    # 0.4.1: counting malformed calls is now the intended behaviour, so the break is the reverse.
+    ("T7", "a malformed thinking call stops counting toward unavailable", THINK,
+     "  s.thinkErrors += 1\n", "  if (!isMalformed(text)) s.thinkErrors += 1\n"),
     ("T8", "a crash lets the call through", REGISTER,
      "if (!isThinkTool(e.tool) && (e.tool.startsWith('mcp__') || matches(writes, e.tool))) {", "if (false) {"),
     ("T9", "warn mode blocks like enforce", REGISTER,

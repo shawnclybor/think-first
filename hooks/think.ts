@@ -33,10 +33,10 @@ export const TTL_MS = 10 * 60 * 1000
 export type State = {
   thoughtUntil: number        // epoch ms until which the last thinking step covers writes; 0 = none
   failed: Set<string>         // tools whose last WRITE call errored, with no thinking step since
-  thinkErrors: number         // consecutive thinking-tool errors, excluding malformed calls
+  thinkErrors: number         // consecutive thinking-tool errors of any kind (1.6.0: parameter errors count)
   degraded: string | null     // the thinking tool is unavailable; why
   unattended: boolean         // the last new request came from a schedule
-  origin: string              // the last prompt's origin kind, for the block log
+  origin: string              // origin of the last RESETTING request (the one that set unattended), for the log
 }
 
 export const newState = (): State =>
@@ -89,9 +89,33 @@ export const isWrite = (tool: string, writes: Patterns, args: Record<string, unk
 export const isThinkTool = (tool: string): boolean =>
   tool === 'sequentialthinking' || tool.endsWith('__sequentialthinking')
 
-// A malformed call (wrong or missing parameters) means the server answered: it is
-// healthy. Only other errors count toward "unavailable".
+// A malformed call (wrong or missing parameters). Until 1.5.1 these never counted toward
+// "unavailable", on the theory that the server answered so it is healthy. Kept for
+// classification only; see onThinkError for why they now count.
 export const isMalformed = (text: string): boolean => /-32602|invalid (params|arguments)|validation/i.test(text)
+
+// 1.6.0 (2026-11-04, AA Task 40e25bc3): after DEGRADE_AFTER consecutive errors from the
+// thinking tool, of ANY kind, writes are allowed with an `ST DEGRADED` disclosure.
+//
+// Why parameter errors now count. On 2026-11-04 the bridged thinking tool returned
+// `-32602 ... expected number, received NaN at thoughtNumber` on every well-formed call for a
+// whole session. The tool was listed, so the absence check never fired, and -32602 was
+// excluded from the count, so degraded mode never fired either: every write and every
+// device_bash write stayed blocked and nothing from that session was filed. The same tool
+// worked first try in a later session, so the fault was intermittent, not a caller bug the
+// model could fix. The case that matters most: a session picked up on the phone reaches the
+// thinking server through the Mac, so it can be listed while every call fails.
+//
+// One error still blocks: a genuine caller mistake gets one chance to fix the call. Absence
+// stays conclusive on the first answer. A successful thinking call resets the count.
+export const DEGRADE_AFTER = 2
+
+export function onThinkError(s: State, text: string): void {
+  s.thinkErrors += 1
+  if (isAbsent(text) || s.thinkErrors >= DEGRADE_AFTER) {
+    s.degraded = `${s.thinkErrors} consecutive thinking-tool error(s); last: ${text.slice(0, 200)}`
+  }
+}
 
 // A thinking tool that ERRORS is not the same as one that is GONE.
 //
@@ -142,10 +166,11 @@ export const matches = (p: Patterns, tool: string): boolean => p.res.some(re => 
 
 const HOW =
   'Call the sequentialthinking tool to plan it, then retry this same call. ' +
-  'If that tool fails because its server is unreachable (not a parameter error), the turn drops ' +
+  'Send its short number fields first and `thought` last. If that tool errors ' + DEGRADE_AFTER + ' times ' +
+  'in a row (any error, a parameter error included), or its server is unreachable, the turn drops ' +
   'to degraded mode and the retry is allowed through \u2014 then say in your reply that the ' +
-  'thinking step was unavailable and why. An unreachable thinking server must not strand an ' +
-  'unattended run; report the degradation, do not abandon the work.'
+  'thinking step was unavailable and why. One error alone still blocks. A broken thinking server ' +
+  'must not strand a run; report the degradation, do not abandon the work.'
 
 export const SCHEDULED_NOTE =
   ' (Scheduled run, so think-first only warns: the call ran. Say in your report that it ran without a thinking step.)'
@@ -170,10 +195,16 @@ export function decide(
   if (!retrying && !writing) return { kind: 'allow' }
 
   if (s.degraded) {
-    return { kind: 'allow', note: `think-first: sequential thinking is unavailable this turn (${s.degraded}). Say so in your reply.` }
+    return { kind: 'allow', note: `think-first: ST DEGRADED — sequential thinking is unavailable this turn (${s.degraded}), so this call ran without a thinking step. Say so in your reply.` }
   }
   if (retrying) {
     return verdict(`think-first: blocked ${tool} because its last call failed and no thinking step has run since. Work out why first. ${HOW}`)
   }
-  return verdict(`think-first: blocked ${tool} because it is a write and no thinking step has run in the last ${TTL_MS / 60000} minutes. ${HOW}`)
+  // 1.6.2, 2026-11-11 (KB 41525bc3-529a-81ec): say WHEN the last step expired. A step that ran
+  // and then lapsed (a long write payload took 10m24s to arrive) read as "the gate missed my
+  // step", and a session stopped on Two Strikes instead of re-thinking.
+  const when = s.thoughtUntil > 0
+    ? ` The last thinking step DID run, but it expired ${Math.max(0, Math.round((now - s.thoughtUntil) / 1000))} s ago (each step covers writes for ${TTL_MS / 60000} minutes after it runs). Nothing is broken: think again and retry.`
+    : ' No thinking step has run yet in this session.'
+  return verdict(`think-first: blocked ${tool} because it is a write and no thinking step has run in the last ${TTL_MS / 60000} minutes.${when} ${HOW}`)
 }
