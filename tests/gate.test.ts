@@ -182,6 +182,15 @@ describe('retries', () => {
     expect(ran).toEqual([ST, WRITE, ST, WRITE])
   })
 
+  test('a write whose input never parsed is not a failed write: its retry runs', async ($, on) => {
+    const ran = floor(on, { failing: { [WRITE]: 'InputValidationError: title is required' } })
+    await $.tool.call({ tool: ST, ...THINK })
+    await $.tool.call({ tool: WRITE, title: 'x' })
+    const r = await $.tool.call({ tool: WRITE, title: 'x' })
+    expect(denial(r)).not.toContain('think-first')
+    expect(ran).toEqual([ST, WRITE, WRITE])
+  })
+
   test('a failed read retries freely', async ($, on) => {
     const ran = floor(on, { failing: { [READ]: 'boom' } })
     await $.tool.call({ tool: READ, id: 'x' })

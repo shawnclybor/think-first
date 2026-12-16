@@ -94,6 +94,16 @@ export const isThinkTool = (tool: string): boolean =>
 // classification only; see onThinkError for why they now count.
 export const isMalformed = (text: string): boolean => /-32602|invalid (params|arguments)|validation/i.test(text)
 
+// 1.6.4 (2026-12-04, KB 42c25bc3-529a-8183): a write that never reached its tool is not a
+// failed write, so its retry needs no thinking step. Two cases: another hook refused the call
+// (59 "last call failed" blocks: 23 followed a check-send-text refusal), or the model's input
+// could not be parsed. A classifier interruption is NOT here on purpose: "it may have
+// partially or fully completed", so a write must be checked before it is retried.
+export function neverRan(r: { deny?: unknown; text?: unknown }): boolean {
+  if (r.deny !== undefined) return true
+  return /hook error|could not be parsed as JSON|InputValidationError/i.test(String(r.text ?? ''))
+}
+
 // 1.6.0 (2026-11-04, AA Task 40e25bc3): after DEGRADE_AFTER consecutive errors from the
 // thinking tool, of ANY kind, writes are allowed with an `ST DEGRADED` disclosure.
 //
@@ -172,21 +182,36 @@ const HOW =
   'thinking step was unavailable and why. One error alone still blocks. A broken thinking server ' +
   'must not strand a run; report the degradation, do not abandon the work.'
 
+// 2026-12-12, KB 43425bc3-529a-81bb / 40c25bc3-529a-8166 instance 7. Why: this note used to end
+// "Say in your report that it ran without a thinking step." Six consecutive digests duly reported
+// warn-on-scheduled-runs as a flag, which KB 40c25bc3 had already retired as designed behaviour,
+// and the 7th opened a task against it. The runs were obeying THIS STRING, injected at the moment
+// of action, over a KB entry one layer away. So the hook stops ordering the report. The run
+// condition stays visible via the block log, which now persists to logs/think-first/.
 export const SCHEDULED_NOTE =
-  ' (Scheduled run, so think-first only warns: the call ran. Say in your report that it ran without a thinking step.)'
+  ' (Scheduled run, so think-first only warns: the call ran. Designed behaviour, recorded in the block log — note it as a run condition if useful, never as a flag, finding or defect.)'
+
+// chaos-engineer, same session: SCHEDULED_NOTE was appended by verdict() to ALL THREE of its
+// branches, so "never as a flag" would also have covered a gate whose own settings are broken —
+// a real defect — and a blind write retry. Only the no-thinking-step branch is the retired
+// non-defect, so the other two get their own suffix and keep asking to be reported.
+export const SCHEDULED_SETTINGS_NOTE =
+  " (Scheduled run, so think-first only warns: the call ran. But the gate's own settings are broken, which IS a defect — report it.)"
+export const SCHEDULED_RAN_NOTE =
+  ' (Scheduled run, so think-first only warns: the call ran.)'
 
 export function decide(
   tool: string, s: State, writes: Patterns, retries: Patterns, mode: Mode,
   now = 0, args: Record<string, unknown> = {},
 ): Decision {
   if (isThinkTool(tool)) return { kind: 'allow' }
-  const verdict = (reason: string): Decision =>
-    s.unattended ? { kind: 'warn', reason: reason + SCHEDULED_NOTE } :
+  const verdict = (reason: string, note: string = SCHEDULED_NOTE): Decision =>
+    s.unattended ? { kind: 'warn', reason: reason + note } :
     mode === 'warn' ? { kind: 'warn', reason } : { kind: 'deny', reason }
 
   const errors = [...writes.errors, ...retries.errors]
   if (errors.length > 0 && tool.startsWith('mcp__')) {
-    return verdict(`think-first: blocked ${tool} because its settings have errors. ${errors.join('; ')}. Fix them with /plugin configure.`)
+    return verdict(`think-first: blocked ${tool} because its settings have errors. ${errors.join('; ')}. Fix them with /plugin configure.`, SCHEDULED_SETTINGS_NOTE)
   }
 
   const write = isWrite(tool, writes, args)
@@ -198,7 +223,7 @@ export function decide(
     return { kind: 'allow', note: `think-first: ST DEGRADED — sequential thinking is unavailable this turn (${s.degraded}), so this call ran without a thinking step. Say so in your reply.` }
   }
   if (retrying) {
-    return verdict(`think-first: blocked ${tool} because its last call failed and no thinking step has run since. Work out why first. ${HOW}`)
+    return verdict(`think-first: blocked ${tool} because its last call failed and no thinking step has run since. Work out why first. ${HOW}`, SCHEDULED_RAN_NOTE)
   }
   // 1.6.2, 2026-11-11 (KB 41525bc3-529a-81ec): say WHEN the last step expired. A step that ran
   // and then lapsed (a long write payload took 10m24s to arrive) read as "the gate missed my

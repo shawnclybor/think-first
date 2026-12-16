@@ -110,8 +110,8 @@ sequential-thinking server is the one you add yourself.
 Each check below has been shown to fail as well as pass:
 
 ```bash
-claude plugin test .          # 21 behaviour tests
-python3 scripts/mutate.py     # breaks the gate 18 ways; every break must turn a test red
+claude plugin test .          # 56 behaviour tests
+python3 scripts/mutate.py     # breaks the gate 29 ways; every break must turn a test red
 bash scripts/e2e.sh           # real sessions: blocked, unblocked after thinking, retry blocked, control, handoff
 ```
 

@@ -1,5 +1,5 @@
 import type { Register } from 'claude-code'
-import { type Decision, type State, ABSENT_NOTE, CONTINUES, TTL_MS, UNATTENDED, decide, hasThinkTool, isThinkTool, isWrite, matches, newState, onThinkError, parsePatterns, type Patterns } from './think.ts'
+import { type Decision, type State, ABSENT_NOTE, CONTINUES, TTL_MS, UNATTENDED, decide, hasThinkTool, isThinkTool, isWrite, matches, neverRan, newState, onThinkError, parsePatterns, type Patterns } from './think.ts'
 
 const read = (text: unknown): Patterns => {
   try {
@@ -229,7 +229,9 @@ export const register: Register = (on, options) => {
 
     const r = await next(e)
     // Only a failed WRITE needs a thinking step before its retry; a failed read retries freely.
-    if (r.isError && write) s.failed.add(e.tool)
+    // A call that never ran (another hook refused it, or its input never parsed) is not a
+    // failed write: see neverRan in think.ts (1.6.4, 2026-12-04).
+    if (r.isError && write && !neverRan(r)) s.failed.add(e.tool)
     else if (r.deny === undefined && !r.isError && write) s.failed.delete(e.tool)
     await save($, s)
 
